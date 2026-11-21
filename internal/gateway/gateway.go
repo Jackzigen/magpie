@@ -4978,13 +4978,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			i--
 			continue
 		}
-		if resealed == 0 && from != provider.Responses && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
+		if resealed == 0 && from != provider.Responses && !hw.passing && hw.code() >= 400 &&
+			(foreignReasoning.Match(hw.errBody()) || emptyInvalidRequest(hw.code(), hw.errBody())) {
 			// the same refusal of a client of another API: the sealed
 			// reasoning its calls' ids carry (reasoning_carry.go), which
 			// a Responses upstream other than the one that sealed it
 			// can't read, and which every later turn of the client's
 			// history carries again. Asked again without it, and never
-			// sent here again in the conversation (#4798)
+			// sent here again in the conversation (#4798). Copilot says
+			// so with an empty invalid_request_body and nothing else,
+			// which no words of its own name a seal refusal: the retry
+			// runs only when the calls carry one (refuseCarried) (#7410)
 			resealed = 2
 			if refuseCarried(stuck, c.vendor(), from, attemptBody) {
 				try.Fail = failForeign
@@ -4993,7 +4997,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				continue
 			}
 		}
-		if resealed < 2 && from == provider.Responses && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
+		if os.Getenv("MAGPIE_DEBUG_7410") != "" {
+			println("DBG7410 responses-block: from=", from, "code=", hw.code(), "passing=", hw.passing, "eir=", emptyInvalidRequest(hw.code(), hw.errBody()), "fr=", foreignReasoning.Match(hw.errBody()), "body=", string(hw.errBody()[:min(200, len(hw.errBody()))]))
+		}
+		if resealed < 2 && from == provider.Responses && !hw.passing && hw.code() >= 400 &&
+			(foreignReasoning.Match(hw.errBody()) || emptyInvalidRequest(hw.code(), hw.errBody())) {
 			// the conversation moved here from another account or vendor,
 			// whose seals this one can't read: asked again without them
 			// (its reasoning, and each message's, call's and web search's

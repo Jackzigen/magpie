@@ -1328,6 +1328,68 @@ func unanswered(key string, c candidate) {
 // host isn't api.x.ai.
 var foreignReasoning = lazyre.New(`(?i)invalid_encrypted_content|invalid[ _]encrypted[ _](summary|content)|encrypted[ _]content.{0,80}could not be (verified|decrypted)|could not (decrypt|verify).{0,40}encrypted[ _]content|could not (decode|decrypt).{0,20}compaction[ _]blob`)
 
+// emptyInvalidRequest is a 400 whose body says nothing beyond
+// invalid_request_body: GitHub Copilot's answer for a request it can't
+// read, whatever is wrong in it — an id it takes for invalid (#5266,
+// #4525) and reasoning another backend sealed, which it refuses with the
+// same empty body and no words (#7410: a Codex-failed-over conversation
+// could neither go on nor move back). It says nothing itself: what makes
+// the seal refusal one is that the request carries sealed items another
+// account or vendor sealed, which withoutSeals/withoutRefusedCarry take
+// out only when there are any, so the retry runs only then, and once
+// (resealed). Read in the vendor's body or in the message magpie put it
+// into (modelRetired's way), where the vendor's JSON is held verbatim.
+var invalidRequestBodyCode = lazyre.New(`"code"\s*:\s*"invalid_request_body"`)
+var messageSaid = lazyre.New(`"message"\s*:\s*"[^"\s]`)
+
+func emptyInvalidRequest(code int, body []byte) bool {
+	if code != 400 {
+		return false
+	}
+	return emptyInvalidBody(wordsOf(body))
+}
+
+// emptyInvalidBody says whether what a 400 said is invalid_request_body
+// with no message: read in the vendor's body whole, or in the words magpie
+// put it in — the transport's "<provider>: 400 Bad Request: <vendor's
+// body>", which the checkpoint may hold as an OpenAI-shaped error whose
+// message carries that text with the vendor's JSON riding in it escaped
+// (the shape holdWriter/errBody gives), the vendor's code named again
+// beside it. The id-shaped refusals of #5266 and #4525 read the same way.
+func emptyInvalidBody(w []byte) bool {
+	if !invalidRequestBodyCode.Match(w) {
+		return false
+	}
+	var e struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if decodeJSONView(w, &e) == nil {
+		codef, msg := e.Error.Code, e.Error.Message
+		if codef == "" {
+			codef, msg = e.Code, e.Message
+		}
+		if codef != "invalid_request_body" {
+			return false
+		}
+		if strings.TrimSpace(msg) == "" {
+			// the vendor's body whole: the code names it and the
+			// message, not even named, is empty
+			return true
+		}
+		// magpie's words carry the vendor's body in the message: read
+		// it where it rides
+		return emptyInvalidBody([]byte(msg))
+	}
+	// the vendor's JSON in magpie's words, not a body whole: the code
+	// named, and no message said beside the empty one
+	return !messageSaid.Match(w)
+}
+
 // refusedSeals remembers, per conversation and the key or account that
 // refused it, what another one sealed: its reasoning, and the sealed copy
 // output token replay keeps of each message, call and web search (#3887).
