@@ -8146,6 +8146,19 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	} else if proto == provider.Responses {
 		capped = int(topGet(body, "max_output_tokens").Int())
 	}
+	// an Anthropic turn that names no reply limit went upstream as it
+	// came, and the API needs one: the chat page names none, and Command
+	// Code's endpoint turned every such turn away with 400
+	// invalid_request_error at max_tokens (#8937). A translated turn is
+	// sent the model's own (#1792, askedOutput), and so is this one, or
+	// 16384 when none is known.
+	if proto == provider.Anthropic && capped <= 0 {
+		capped = askedOutput(p, model)
+		if capped <= 0 {
+			capped = defaultMaxTokens
+		}
+		body = withFields(body, map[string]any{"max_tokens": capped})
+	}
 	// a relay's effort family goes as the id of the effort asked
 	// (effort_variants.go); any other model as magpie knows it
 	upstream := provider.UpstreamNameAsIn(wiresOf(r.Context()), p.ID, model, p.SentIDAt(model, sentEffortIf(p, model, proto, body)))

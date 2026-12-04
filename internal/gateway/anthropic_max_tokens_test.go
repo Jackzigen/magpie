@@ -106,3 +106,55 @@ func TestAnthropicMaxTokensIsTheModels(t *testing.T) {
 		t.Fatalf("max_tokens %d, thinking %v", got, q["thinking"])
 	}
 }
+
+// A native turn (a Messages client, on a provider that serves the model
+// on its own Messages endpoint) that names no reply limit is sent the
+// model's own, as a translated turn is (#1792): the chat page names
+// none, and Command Code's endpoint turned every such turn away with 400
+// invalid_request_error ("expected number, received undefined at
+// max_tokens") — the API needs one (#8937). 16384 stays for a model
+// whose limit isn't known, and a limit the client names goes as it is.
+func TestAnthropicMaxTokensOnTheNativeTurn(t *testing.T) {
+	fresh(t)
+	var mu sync.Mutex
+	var asked map[string]any
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var q map[string]any
+		json.Unmarshal(b, &q)
+		mu.Lock()
+		asked = q
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	t.Cleanup(up.Close)
+	if err := provider.Save(provider.Provider{ID: "a", Name: "A", Key: "k", Models: []string{"set", "mystery-9"}, Anthropic: up.URL + "/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetModelOutput("a/set", 64000); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	for _, c := range []struct {
+		name, body string
+		want       int
+	}{
+		{"the user's Max output", `{"model":"a/set","messages":[{"role":"user","content":"hi"}]}`, 64000},
+		{"none known", `{"model":"a/mystery-9","messages":[{"role":"user","content":"hi"}]}`, defaultMaxTokens},
+		{"the client's own", `{"model":"a/set","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, 16},
+	} {
+		mu.Lock()
+		asked = nil
+		mu.Unlock()
+		if code, raw := postJSON(t, s, "/v1/messages", c.body); code != 200 {
+			t.Fatalf("%s: %d %s", c.name, code, raw)
+		}
+		mu.Lock()
+		n, _ := asked["max_tokens"].(float64)
+		mu.Unlock()
+		if int(n) != c.want {
+			t.Errorf("%s: max_tokens %d, want %d", c.name, int(n), c.want)
+		}
+	}
+}
